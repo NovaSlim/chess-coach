@@ -17,6 +17,7 @@ small,.muted{color:var(--muted)}.status{margin-top:12px;color:var(--muted);min-h
 .game{border:1px solid var(--line);border-radius:14px;margin:10px 0;overflow:hidden;background:#10192b}.gamehead{padding:13px 15px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;cursor:pointer}.gamebody{padding:0 15px 15px;border-top:1px solid var(--line)}.moves{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:8px;margin-top:12px}
 .move{background:#17243b;border:1px solid #293956;border-radius:10px;padding:10px}.move strong{font-size:16px}.tag{font-size:11px;border-radius:999px;padding:2px 7px;margin-left:6px}.blunder{background:#512c39;color:#ffb4b4}.mistake{background:#57462b;color:#ffe0a3}.inaccuracy{background:#3e4560;color:#d5dcff}.good{background:#204638;color:#a5f1cf}
 details summary{cursor:pointer;color:#cbd5ff;font-weight:650}.note{background:#10192b;border-left:3px solid var(--accent);padding:10px 12px;border-radius:8px;color:#cbd5e8;margin:10px 0}
+.gamehead:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
 @media(max-width:560px){main{padding:16px 11px 40px}.panel{padding:14px}.gamehead{display:block}}
 </style>
@@ -34,7 +35,7 @@ footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
   <h2 style="margin:0 0 12px">Resumen de tus cinco partidas</h2>
   <div class="cards" id="metrics"></div>
   <div class="note" id="coachNote"></div>
-  <div class="row"><button id="analyzeAll">Analizar las 5 partidas con Stockfish</button><span class="muted" id="engineState">El motor se descarga al iniciar el análisis (aprox. 1.8 MB).</span></div>
+  <div class="row"><button id="analyzeAll">Analizar las 5 partidas con Stockfish</button><button class="secondary" id="cancel" hidden>Cancelar análisis</button><span class="muted" id="engineState">El motor se descarga al iniciar el análisis (aprox. 1.8 MB).</span></div>
   <div class="status" id="analysisStatus"></div><div class="progress"><div class="bar" id="analysisBar"></div></div>
  </section>
  <section id="diagnosis" class="panel" hidden></section>
@@ -42,26 +43,34 @@ footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
  <footer>Herramienta independiente, no afiliada a Chess.com. Los datos se consultan desde la API pública de Chess.com. El análisis se ejecuta en tu navegador con Stockfish.js; la primera descarga requiere internet. La API puede tardar hasta 12 horas en reflejar partidas recientes. No se envían contraseñas ni se necesita iniciar sesión.</footer>
 </main>
 <script type="module">
-import { Chess } from 'https://cdn.jsdelivr.net/npm/chess.js@1.4.0/+esm';
+let Chess;
+try{({Chess}=await import('./chess.js'))}catch(e){
+ document.getElementById('status').textContent='No se pudo cargar el módulo de ajedrez (chess.js). Recarga la página; si persiste, revisa tu conexión.';
+ document.querySelectorAll('button').forEach(b=>b.disabled=true);
+ throw e;
+}
 const $=id=>document.getElementById(id);
-let games=[], engine=null, engineReady=null, analysisRunning=false, currentUser='NovaSlimz', analyses=[];
+let games=[], engineWorker=null, engineReady=null, analysisRunning=false, cancelRequested=false, currentUser='NovaSlimz', analyses=[], fetchWarnings=[], wakeLock=null;
+const evalCache=new Map(), perf={evals:0,hits:0,ms:0};
+class CancelError extends Error{}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function setStatus(t,p){$('status').textContent=t;if(p!==undefined)$('bar').style.width=p+'%'}
 function dateFmt(ts){return ts?new Date(ts*1000).toLocaleString('es-MX',{dateStyle:'medium',timeStyle:'short'}):'Fecha no disponible'}
 function resultLabel(g,user){const me=user.toLowerCase(),white=g.white?.username?.toLowerCase()===me?g.white:g.black;const r=white?.result;return r==='win'?'Victoria':['checkmated','timeout','resigned','abandoned','lose','bughousepartnerlose'].includes(r)?'Derrota':['agreed','stalemate','repetition','insufficient','50move','timevsinsufficient'].includes(r)?'Tablas':r||'Resultado desconocido'}
 async function fetchRecent(username){
  const base=`https://api.chess.com/pub/player/${encodeURIComponent(username.toLowerCase())}`;
- const r=await fetch(base+'/games/archives');if(!r.ok)throw Error(r.status===404?'No encontramos ese usuario o sus archivos públicos.':`Chess.com respondió HTTP ${r.status}.`);
+ const r=await fetch(base+'/games/archives');if(!r.ok)throw Error(r.status===404?'No encontramos ese usuario o sus archivos públicos.':r.status===429?'Chess.com está limitando las peticiones. Espera un minuto e inténtalo de nuevo.':`Chess.com respondió HTTP ${r.status}.`);
  const data=await r.json();const archives=(data.archives||[]).slice().reverse();if(!archives.length)throw Error('La cuenta no tiene archivos públicos de partidas.');
- const found=[];
+ const found=[],skipped=[];fetchWarnings=[];
  for(let i=0;i<archives.length&&found.length<5;i++){
   const url=archives[i];setStatus(`Consultando archivo ${i+1} de ${archives.length}…`,Math.min(85,8+i*8));
-  const ar=await fetch(url);if(!ar.ok)continue;const payload=await ar.json();
+  let payload;try{const ar=await fetch(url);if(!ar.ok){skipped.push(ar.status);continue}payload=await ar.json()}catch(e){skipped.push('red');continue}
   for(const g of payload.games||[]){
    if(!g.pgn||g.rules&&g.rules!=='chess')continue;
    found.push(g);
   }
  }
+ if(skipped.length)fetchWarnings.push(`No se pudo leer ${skipped.length} archivo(s) mensual(es) de Chess.com (${[...new Set(skipped)].join(', ')}); las partidas mostradas podrían no ser las 5 más recientes.`);
  found.sort((a,b)=>(b.end_time||0)-(a.end_time||0));
  return found.slice(0,5);
 }
@@ -71,11 +80,11 @@ function renderGames(username){
   const color=getPlayerColor(g,username),opp=color==='Blancas'?g.black?.username:g.white?.username;
   const rating=color==='Blancas'?g.white?.rating:g.black?.rating;
   const acc=g.accuracies?(color==='Blancas'?g.accuracies.white:g.accuracies.black):null;
-  return `<article class="game"><div class="gamehead" data-open="${i}"><div><b>${i+1}. ${esc(opp||'Rival desconocido')}</b><div class="muted">${dateFmt(g.end_time)} · ${esc(g.time_class||'ritmo no indicado')} · ${color}</div></div><div style="text-align:right"><b>${esc(resultLabel(g,username))}</b><div class="muted">${rating?rating+' Elo':''}${acc!=null?' · Precisión Chess.com: '+acc.toFixed(1)+'%':''}</div></div></div><div class="gamebody" id="body${i}" hidden><div class="muted">Cargando PGN…</div></div></article>`;
+  return `<article class="game"><div class="gamehead" data-open="${i}" role="button" tabindex="0" aria-expanded="false" aria-controls="body${i}"><div><b>${i+1}. ${esc(opp||'Rival desconocido')}</b><div class="muted">${dateFmt(g.end_time)} · ${esc(g.time_class||'ritmo no indicado')} · ${color}</div></div><div style="text-align:right"><b>${esc(resultLabel(g,username))}</b><div class="muted">${rating?rating+' Elo':''}${acc!=null?' · Precisión Chess.com: '+acc.toFixed(1)+'%':''}</div></div></div><div class="gamebody" id="body${i}" hidden><div class="muted">Cargando PGN…</div></div></article>`;
  }).join('')+'</div>';
- document.querySelectorAll('[data-open]').forEach(el=>el.addEventListener('click',()=>toggleGame(Number(el.dataset.open))));
+ document.querySelectorAll('[data-open]').forEach(el=>{el.addEventListener('click',()=>toggleGame(Number(el.dataset.open)));el.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();toggleGame(Number(el.dataset.open))}})});
 }
-function toggleGame(i){const body=$('body'+i);if(!body.hidden){body.hidden=true;return}body.hidden=false;if(body.dataset.ready)return;
+function toggleGame(i){const body=$('body'+i),head=document.querySelector(`[data-open="${i}"]`);if(!body.hidden){body.hidden=true;head?.setAttribute('aria-expanded','false');return}body.hidden=false;head?.setAttribute('aria-expanded','true');if(body.dataset.ready)return;
  try{const ch=new Chess();ch.loadPgn(games[i].pgn);const hist=ch.history();body.innerHTML=`<p class="muted">${hist.length} medias jugadas · ${esc(games[i].url||'')}</p><details><summary>Ver notación PGN</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd5e8">${esc(games[i].pgn)}</pre></details><div id="moves${i}" class="moves"><div class="move">Pulsa «Analizar las 5 partidas» para obtener evaluación de Stockfish.</div></div>`;body.dataset.ready='1';if(analyses[i])renderGameAnalysis(i);}catch(e){body.innerHTML='<p class="muted">No pudimos interpretar el PGN de esta partida: '+esc(e.message)+'</p>'}}
 function renderSummary(username){
  $('summary').hidden=false;
@@ -86,41 +95,58 @@ function renderSummary(username){
  $('coachNote').textContent=avg.length?'Chess.com ya había calculado precisión en algunas partidas. Stockfish hará un análisis independiente de las posiciones.':'Chess.com no proporciona precisión para estas partidas; no la inventaremos. Stockfish calculará las evaluaciones durante el análisis.';
 }
 async function load(){
+ if(analysisRunning)return;
  const username=$('username').value.trim();if(!username){setStatus('Escribe tu usuario de Chess.com.');return}
  $('load').disabled=true;$('summary').hidden=true;$('games').innerHTML='';games=[];resetAnalysis();currentUser=username;
- try{setStatus('Recuperando partidas de Chess.com…',3);games=await fetchRecent(username);if(!games.length)throw Error('No encontramos partidas estándar terminadas en los archivos públicos.');renderSummary(username);renderGames(username);setStatus(`Listo: encontramos ${games.length} partidas.`,100);}
+ try{setStatus('Recuperando partidas de Chess.com…',3);games=await fetchRecent(username);if(!games.length)throw Error('No encontramos partidas estándar terminadas en los archivos públicos.');renderSummary(username);renderGames(username);setStatus(`Listo: encontramos ${games.length} partidas.`+(fetchWarnings.length?' Aviso: '+fetchWarnings.join(' '):''),100);}
  catch(e){setStatus('No se pudo completar la búsqueda: '+e.message+' Puedes probar más tarde o importar un PGN manualmente en una siguiente versión.');}
  finally{$('load').disabled=false}
 }
 function wait(ms){return new Promise(r=>setTimeout(r,ms))}
-async function bootEngine(){
+function killEngine(){try{engineWorker?.terminate()}catch(e){}engineWorker=null;engineReady=null}
+function bootEngine(){
  if(engineReady)return engineReady;
- engineReady=new Promise((resolve,reject)=>{
+ let p;
+ p=new Promise((resolve,reject)=>{
+  let worker,timeout;
+  const fail=err=>{clearTimeout(timeout);try{worker?.terminate()}catch(e){}if(engineWorker===worker)engineWorker=null;reject(err)};
   try{
-   const worker=new Worker('./stockfish-19-lite-single.js');
-   const timeout=setTimeout(()=>reject(Error('Stockfish tardó demasiado en iniciar. Revisa tu conexión e inténtalo de nuevo.')),25000);
-   worker.onmessage=e=>{const line=String(e.data);if(line==='uciok'){worker.postMessage('isready')}if(line==='readyok'){clearTimeout(timeout);resolve(worker)}};
-   worker.onerror=()=>{clearTimeout(timeout);reject(Error('No se pudo cargar Stockfish. Prueba abrir la app en Chrome con internet.'))};
+   worker=new Worker('./stockfish-19-lite-single.js');
+   timeout=setTimeout(()=>fail(Error('Stockfish tardó demasiado en iniciar. Revisa tu conexión e inténtalo de nuevo.')),25000);
+   worker.onmessage=e=>{const line=String(e.data);if(line==='uciok')worker.postMessage('isready');if(line==='readyok'){clearTimeout(timeout);engineWorker=worker;resolve(worker)}};
+   worker.onerror=()=>fail(Error('No se pudo cargar Stockfish. Prueba abrir la app en Chrome con internet.'));
    worker.postMessage('uci');
-  }catch(e){reject(e)}
+  }catch(e){fail(e)}
  });
- engine=await engineReady;return engine;
+ engineReady=p;p.catch(()=>{if(engineReady===p)engineReady=null});return p;
 }
 // Evalúa una posición una sola vez. Devuelve {score (peones, punto de vista de blancas), best (UCI)}.
 function evaluateFen(worker,fen,depth=10){
  return new Promise(resolve=>{
   let last=null,done=false;
-  const finish=best=>{if(done)return;done=true;clearTimeout(timer);clearTimeout(hard);worker.removeEventListener('message',handler);resolve({score:last,best})};
+  const finish=(best,hung=false)=>{if(done)return;done=true;clearTimeout(timer);clearTimeout(hard);worker.removeEventListener('message',handler);resolve({score:last,best,hung})};
   const timer=setTimeout(()=>worker.postMessage('stop'),30000);
-  const hard=setTimeout(()=>finish(null),35000);
+  const hard=setTimeout(()=>finish(null,true),35000);
   const handler=e=>{const line=String(e.data);
    if(line.startsWith('info ')&&line.includes(' score ')){
     const m=line.match(/score (cp|mate) (-?\d+)/);if(m){let v=Number(m[2]);if(m[1]==='mate')v=v>0?10000-v: -10000-v;last=(v/100)*(fen.split(' ')[1]==='w'?1:-1);}
    }
    if(line.startsWith('bestmove ')){const b=line.split(' ')[1];finish(b&&b!=='(none)'?b:null)}
   };
-  worker.addEventListener('message',handler);worker.postMessage('position fen '+fen);worker.postMessage('go depth '+depth);
+  worker.addEventListener('message',handler);worker.postMessage('ucinewgame');worker.postMessage('position fen '+fen);worker.postMessage('go depth '+depth);
  });
+}
+const cacheKey=(fen,depth)=>depth+'|'+fen.split(' ').slice(0,4).join(' ');
+async function evalPos(fen,depth){
+ const key=cacheKey(fen,depth),hit=evalCache.get(key);
+ if(hit){perf.hits++;return hit}
+ const worker=await bootEngine(),t0=performance.now();
+ const r=await evaluateFen(worker,fen,depth);
+ perf.ms+=performance.now()-t0;perf.evals++;
+ if(r.hung){killEngine();return{score:null,best:null}}
+ const out={score:r.score,best:r.best};
+ if(!cancelRequested&&out.score!==null)evalCache.set(key,out);
+ return out;
 }
 function classification(loss){if(loss>=2.5)return['Blunder','blunder'];if(loss>=1.2)return['Error','mistake'];if(loss>=0.55)return['Imprecisión','inaccuracy'];return['Sin error grave','good']}
 
@@ -134,7 +160,7 @@ const PATTERNS={
  capturable:{name:'Piezas capturables por otra de menor valor',explain:'Una pieza tuya quedó atacada por una pieza rival de menor valor (por ejemplo, un peón contra un caballo). Aunque estuviera defendida, el cambio pierde material y Stockfish lo aprovecha.',tip:'Cuenta valores: una pieza atacada por otra más barata está en peligro aunque tenga defensores.'},
  tactica:{name:'Tácticas desaprovechadas',explain:'En la posición existía una jugada que ganaba material sin compensación o daba mate, y se jugó otra con una pérdida clara de evaluación.',tip:'En cada turno revisa primero jaques, capturas y amenazas propias antes de elegir una jugada tranquila.'},
  apertura:{name:'Errores de desarrollo en la apertura',explain:'En las 12 primeras jugadas, con dos o más piezas menores aún en su casilla inicial, se jugó otra pieza o un peón y la evaluación bajó.',tip:'En la apertura saca caballos y alfiles, controla el centro y enroca antes de mover varias veces la misma pieza o la dama.'},
- final:{name:'Errores en finales',explain:'Con poco material en el tablero (cada bando con material de piezas igual o menor que torre + dos piezas menores), una jugada perdió al menos 1.2 peones de evaluación.',tip:'En los finales activa el rey, empuja los peones pasados y calcula las jugadas forzadas con calma.'}
+ final:{name:'Errores en finales',explain:'Con poco material en el tablero (cada bando con 13 puntos o menos en piezas, sin contar peones ni rey: pieza menor = 3, torre = 5, dama = 9), una jugada perdió al menos 1.2 peones de evaluación.',tip:'En los finales activa el rey, empuja los peones pasados y calcula las jugadas forzadas con calma.'}
 };
 function enPrise(ch,sq){const p=ch.get(sq);if(!p||p.type==='k')return null;const opp=p.color==='w'?'b':'w';const att=ch.attackers(sq,opp);if(!att.length)return null;
  if(!ch.attackers(sq,p.color).length)return'undefended';return Math.min(...att.map(s=>PV[ch.get(s).type]))<PV[p.type]?'cheaper':null}
@@ -170,7 +196,7 @@ function detectPatterns(mv,ev0,ev1,loss){
 }
 
 // ---------- Análisis de una partida: estructura independiente ----------
-async function analyzeGame(worker,g,index,onProgress){
+async function analyzeGame(g,index,onProgress){
  const res={index,status:'ok',error:null,opponent:null,color:null,result:resultLabel(g,currentUser),rows:[],mine:[],counts:{blunder:0,mistake:0,inaccuracy:0},lossSum:0,lossN:0,avgLoss:null,patterns:[],positionsEvaluated:0,plies:0};
  const me=currentUser.toLowerCase(),isWhite=g.white?.username?.toLowerCase()===me,isBlack=g.black?.username?.toLowerCase()===me;
  res.color=isWhite?'Blancas':'Negras';res.opponent=isWhite?g.black?.username:g.white?.username;
@@ -180,9 +206,10 @@ async function analyzeGame(worker,g,index,onProgress){
  if(!hist.length){res.status='failed';res.error='El PGN no contiene jugadas.';return res}
  res.plies=hist.length;
  try{
-  let prev=await evaluateFen(worker,hist[0].before,9);res.positionsEvaluated++;
+  let prev=await evalPos(hist[0].before,9);res.positionsEvaluated++;
   for(let j=0;j<hist.length;j++){
-   const mv=hist[j],cur=await evaluateFen(worker,mv.after,9);res.positionsEvaluated++;
+   if(cancelRequested)throw new CancelError();
+   const mv=hist[j],cur=await evalPos(mv.after,9);res.positionsEvaluated++;
    const side=mv.color==='w'?'Blancas':'Negras',n=Number(mv.before.split(' ')[5])||Math.floor(j/2)+1;
    const row={ply:j,n,side,san:mv.san,loss:null,label:'Sin evaluación',cls:'inaccuracy',fen:mv.before,patterns:[]};
    if(prev.score!==null&&cur.score!==null){
@@ -192,7 +219,7 @@ async function analyzeGame(worker,g,index,onProgress){
    }
    res.rows.push(row);prev=cur;onProgress(j+1,hist.length);
   }
- }catch(e){res.status='failed';res.error='Fallo del motor: '+e.message;return res}
+ }catch(e){if(e instanceof CancelError)throw e;res.status='failed';res.error='Fallo del motor: '+e.message;return res}
  res.mine=res.rows.filter(r=>r.side===res.color);
  for(const r of res.mine){if(r.loss===null)continue;res.lossSum+=r.loss;res.lossN++;if(r.cls==='blunder')res.counts.blunder++;else if(r.cls==='mistake')res.counts.mistake++;else if(r.cls==='inaccuracy')res.counts.inaccuracy++;
   for(const p of r.patterns)res.patterns.push({...p,game:index,n:r.n,side:r.side,san:r.san,loss:r.loss})}
@@ -237,26 +264,36 @@ function renderDiagnosis(rep){
  <h3>Informe del entrenador</h3>${rep.top.length?rep.top.map((p,k)=>`<div class="note"><b>${k+1}. ${esc(p.name)}</b> — ${p.type.toLowerCase()}: ${p.occurrences} ${p.occurrences===1?'ocasión':'ocasiones'} en ${p.games.length===1?'la partida':'las partidas'} ${p.games.map(g=>g+1).join(', ')}.<br><small>Ejemplos: ${p.examples.map(ex).join(' · ')}</small><br>${esc(p.explain)}<br><b>Recomendación:</b> ${esc(p.tip)}</div>`).join(''):'<p class="muted">Sin problemas identificados con evidencia suficiente en las partidas analizadas.</p>'}`;
  $('diagnosis').hidden=false;
 }
+function setBusy(b){['load','demo','username','analyzeAll'].forEach(id=>$(id).disabled=b);$('cancel').hidden=!b;$('cancel').disabled=false}
+async function acquireWake(){try{if('wakeLock'in navigator)wakeLock=await navigator.wakeLock.request('screen')}catch(e){wakeLock=null}}
+function releaseWake(){try{wakeLock?.release()}catch(e){}wakeLock=null}
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&analysisRunning&&(!wakeLock||wakeLock.released))acquireWake()});
+const perfText=()=>`${perf.evals} posiciones evaluadas por el motor, ${perf.hits} reutilizadas de la caché, ${(perf.ms/1000).toFixed(1)} s de motor.`;
 async function analyze(){
- if(analysisRunning||!games.length)return;analysisRunning=true;$('analyzeAll').disabled=true;resetAnalysis();
- const st=t=>$('analysisStatus').textContent=t;
+ if(analysisRunning||!games.length)return;analysisRunning=true;cancelRequested=false;setBusy(true);resetAnalysis();perf.evals=0;perf.hits=0;perf.ms=0;
+ const st=t=>$('analysisStatus').textContent=t,N=games.length;
+ await acquireWake();
  try{
-  st('Iniciando Stockfish…');const worker=await bootEngine();$('engineState').textContent='Motor listo · Stockfish 19 Lite (un hilo).';
-  const N=games.length;
+  st('Iniciando Stockfish…');await bootEngine();$('engineState').textContent='Motor listo · Stockfish 19 Lite (un hilo).';
   for(let i=0;i<N;i++){
    st(`Analizando partida ${i+1} de ${N}…`);
-   let r;try{r=await analyzeGame(worker,games[i],i,(d,tot)=>{st(`Analizando partida ${i+1} de ${N} · jugada ${d}/${tot}`);$('analysisBar').style.width=((i+d/tot)/N*100)+'%'})}
-   catch(e){r={index:i,status:'failed',error:e.message}}
+   let r;try{r=await analyzeGame(games[i],i,(d,tot)=>{st(`Analizando partida ${i+1} de ${N} · jugada ${d}/${tot}`);$('analysisBar').style.width=((i+d/tot)/N*100)+'%'})}
+   catch(e){if(e instanceof CancelError)throw e;r={index:i,status:'failed',error:e.message}}
    analyses[i]=r;renderGameAnalysis(i);$('analysisBar').style.width=((i+1)/N*100)+'%';
   }
   st('Generando diagnóstico global…');
-  const rep=buildGlobalReport(analyses);renderDiagnosis(rep);window.__chessCoach={analyses,report:rep};
-  st('Análisis completado.');$('analysisBar').style.width='100%';
- }catch(e){st('Error durante el análisis: '+e.message)}
- finally{analysisRunning=false;$('analyzeAll').disabled=false}
+  const rep=buildGlobalReport(analyses);renderDiagnosis(rep);window.__chessCoach={analyses,report:rep,perf:{...perf}};
+  st('Análisis completado. '+perfText());$('analysisBar').style.width='100%';
+ }catch(e){
+  if(e instanceof CancelError){const done=analyses.filter(Boolean).length;st(`Análisis cancelado: ${done} de ${N} partidas completadas. No se generó diagnóstico global.`)}
+  else st('Error durante el análisis: '+e.message)
+ }
+ finally{analysisRunning=false;cancelRequested=false;setBusy(false);releaseWake()}
 }
 $('load').addEventListener('click',load);$('analyzeAll').addEventListener('click',analyze);
+$('cancel').addEventListener('click',()=>{if(!analysisRunning)return;cancelRequested=true;$('cancel').disabled=true;$('analysisStatus').textContent='Cancelando…';engineWorker?.postMessage('stop')});
 $('demo').addEventListener('click',()=>{
+ if(analysisRunning)return;
  const pgn='[Event "Demo Caro-Kann"]\n[Site "Local"]\n[Date "2026.12.15"]\n[White "NovaSlimz"]\n[Black "DemoOpponent"]\n[Result "1-0"]\n\n1. e4 c6 2. d4 d5 3. Nc3 dxe4 4. Nxe4 Bf5 5. Ng3 Bg6 6. Nf3 Nd7 7. h4 h6 8. h5 Bh7 9. Bd3 Bxd3 10. Qxd3 Ngf6 11. Bf4 e6 12. O-O-O Be7 13. Ne4 Nxe4 14. Qxe4 Nf6 15. Qe2 Qa5 16. Kb1 O-O 17. Ne5 Rad8 18. g4 Nd5 19. Bc1 Nb4 20. a3 Qd5 21. c4 Qd6 22. axb4 Qxb4 23. g5 hxg5 24. h6 gxh6 25. Rxh6 1-0';
  resetAnalysis();currentUser='NovaSlimz';games=[{pgn,url:'',end_time:Math.floor(Date.now()/1000),time_class:'demo',white:{username:'NovaSlimz',rating:400,result:'win'},black:{username:'DemoOpponent',rating:400,result:'checkmated'}}];
  renderSummary('NovaSlimz');renderGames('NovaSlimz');setStatus('Demo cargada. No son tus partidas reales; pulsa una tarjeta para ver el PGN.'); 
