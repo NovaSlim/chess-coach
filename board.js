@@ -2,21 +2,16 @@
 // Uso: const rv = createReview(elemento, { pgn, userColor:'w'|'b', names, patterns });
 //      rv.update(resultadoDelAnalisis | null); rv.pause(); rv.destroy();
 import { Chess } from './chess.js';
+import { fmtEval, winPct, mateIn, isMate, stateLabel } from './evaluation.js';
 
 const GLYPH = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
 const FILES = 'abcdefgh';
 const PIECE_NAME = { p: 'peón', n: 'caballo', b: 'alfil', r: 'torre', q: 'dama', k: 'rey' };
 const SEV = { blunder: 0, mistake: 1, inaccuracy: 2 };
-const SIGNIFICANT = 0.55; // mismo umbral que "imprecisión" en index.html
+const sig = row => !!(row && row.cls && row.cls !== 'good'); // al menos una imprecisión
+const wlOf = r => (r.wl ?? r.loss ?? 0);
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-// Evaluación en peones desde el punto de vista de las blancas. |s| >= 50 codifica un mate.
-export function fmtEval(s) {
-  if (s === null || s === undefined) return '—';
-  if (Math.abs(s) >= 50) return (s > 0 ? '+' : '−') + 'M' + Math.max(1, Math.round((100 - Math.abs(s)) * 100));
-  return (s > 0 ? '+' : s < 0 ? '−' : '') + Math.abs(s).toFixed(2);
-}
-const whitePercent = s => (s === null || s === undefined) ? 50 : Math.abs(s) >= 50 ? (s > 0 ? 100 : 0) : 50 + 50 * Math.tanh(Math.max(-10, Math.min(10, s)) / 4);
 const moveNum = j => `${Math.floor(j / 2) + 1}${j % 2 ? '…' : '.'}`;
 
 let cssDone = false;
@@ -138,12 +133,12 @@ export function createReview(root, opts) {
       const pos = `x="${x * 10 + 5}" y="${y * 10 + 5}" dy=".35em" font-size="8.6" text-anchor="middle"`, g = GLYPH[p.type] + '\uFE0E';
       s += `<text class="${p.color === 'w' ? 'ow' : 'ob'}" ${pos}>${g}</text><text class="${p.color === 'w' ? 'pw' : 'pb'}" data-sq="${p.square}" data-p="${p.color}${p.type}" ${pos}>${g}</text>`;
     }
-    if (row && row.best && row.best !== row.uci && row.loss !== null && row.loss >= SIGNIFICANT) s += arrowSvg(row.best, '#38c98a');
+    if (sig(row) && row.best && row.best !== row.uci && row.loss !== null) s += arrowSvg(row.best, '#38c98a');
     el.svg.innerHTML = s;
     const bottom = flip ? 'b' : 'w', label = c => `<span>${esc(names[c] || (c === 'w' ? 'Blancas' : 'Negras'))}${c === userColor ? ' (tú)' : ''}</span><span>${c === 'w' ? 'Blancas' : 'Negras'}</span>`;
     el.bot.innerHTML = label(bottom); el.top.innerHTML = label(bottom === 'w' ? 'b' : 'w');
     const ev = ply > 0 ? (row ? row.evAfter : null) : (rowAt(0) ? rowAt(0).evBefore : null);
-    el.bar.style.width = whitePercent(ev) + '%';
+    el.bar.style.width = winPct(ev) + '%';
     el.bar.parentElement.setAttribute('aria-label', 'Evaluación: ' + fmtEval(ev) + ' (a favor de las blancas si es positiva)');
   }
 
@@ -155,7 +150,7 @@ export function createReview(root, opts) {
     if (row && row.loss !== null) {
       if (isUser(j)) h += ` <span class="tag ${row.cls}">${esc(row.label)}</span>`;
       h += `<div class="muted">Evaluación: ${fmtEval(row.evBefore)} → ${fmtEval(row.evAfter)} · positiva = ventaja de blancas</div>`;
-      if (row.best && row.best !== row.uci && row.loss >= SIGNIFICANT) h += '<div class="muted">Flecha verde: mejor alternativa de Stockfish.</div>';
+      if (sig(row) && row.best && row.best !== row.uci) h += '<div class="muted">Flecha verde: mejor alternativa de Stockfish.</div>';
     } else h += `<div class="muted">${analysis ? 'Sin evaluación para esta jugada.' : 'Analiza la partida para ver la evaluación.'}</div>`;
     return h;
   }
@@ -165,11 +160,19 @@ export function createReview(root, opts) {
     let h = `<p><b>${moveNum(j)} ${esc(m.san)}</b> · ${mine ? 'tu jugada' : 'jugada del rival'}</p>`;
     if (!analysis) return h + '<p class="muted">Pulsa «Analizar» para obtener la evaluación y la explicación de esta jugada.</p>';
     if (analysis.status !== 'ok' || !row || row.loss === null) return h + '<p class="muted">No hay evaluación disponible para esta jugada.</p>';
-    h += `<p>Evaluación antes: <b>${fmtEval(row.evBefore)}</b> · después: <b>${fmtEval(row.evAfter)}</b> · pérdida de la jugada: <b>${row.loss.toFixed(2)}</b> peones. <span class="muted">(Positiva = ventaja de blancas. Clasificación orientativa; no es la precisión oficial de Chess.com.)</span></p>`;
+    h += `<p>Evaluación antes: <b>${fmtEval(row.evBefore)}</b> · después: <b>${fmtEval(row.evAfter)}</b> · pérdida de la jugada: <b>${row.loss.toFixed(2)}</b> peones${row.wl !== undefined ? ` (<b>−${row.wl.toFixed(1)}</b> puntos de probabilidad de ganar)` : ''}. <span class="muted">Positiva = ventaja de blancas. Clasificación orientativa; no es la precisión oficial de Chess.com.</span></p>`;
+    const uw = sc => (userColor === 'w' ? winPct(sc) : 100 - winPct(sc));
+    if (row.evBefore !== null && row.evAfter !== null) {
+      const b0 = stateLabel(uw(row.evBefore)), a0 = stateLabel(uw(row.evAfter));
+      h += b0 === a0 ? `<p>Desde tu punto de vista, la posición sigue siendo: <b>${b0}</b>.</p>` : `<p>Desde tu punto de vista pasó de <b>${b0}</b> a <b>${a0}</b>.</p>`;
+    }
     const best = row.best ? sanOf(row.fen, row.best) : null;
     if (best && row.best === row.uci) h += '<p>Fue la jugada preferida por Stockfish.</p>';
     else if (best) { const f = facts(best); h += `<p>Mejor alternativa de Stockfish: <b>${esc(best.san)}</b>${f.length ? ' (' + f.join(', ') + ')' : ''}.</p>`; }
-    if (row.loss >= SIGNIFICANT && row.reply) {
+    const sgn = v => (v > 0 ? 1 : -1), who = v => (v > 0 ? 'las blancas' : 'las negras');
+    if (isMate(row.evAfter) && !(isMate(row.evBefore) && sgn(row.evBefore) === sgn(row.evAfter))) h += `<p>Tras esta jugada Stockfish ve un <b>mate forzado de ${who(row.evAfter)} en ${mateIn(row.evAfter)}</b>.</p>`;
+    else if (isMate(row.evBefore) && !isMate(row.evAfter) && sgn(row.evBefore) === (plies[j].color === 'w' ? 1 : -1)) h += `<p>Antes de esta jugada había un <b>mate forzado en ${mateIn(row.evBefore)}</b>${best ? ' con ' + esc(best.san) : ''}.</p>`;
+    if (sig(row) && row.reply) {
       const r = sanOf(row.fenAfter, row.reply);
       if (r) {
         const w = [];
@@ -179,7 +182,7 @@ export function createReview(root, opts) {
       }
     }
     if (mine && row.patterns && row.patterns.length) {
-      h += row.patterns.map(p => `<p><b>${esc((patterns[p.key] && patterns[p.key].name) || p.key)}:</b> ${esc(p.text)}.</p>`).join('');
+      h += row.patterns.map(p => { const d = patterns[p.key] || {}; return `<p><b>${esc(d.name || p.key)}</b> <span class="tag ${d.evidence === 'alta' ? 'good' : 'inaccuracy'}">${d.evidence === 'alta' ? 'evidencia sólida' : 'heurística: probable'}</span><br>${esc(p.text)}.</p>`; }).join('');
       const tip = patterns[row.patterns[0].key] && patterns[row.patterns[0].key].tip;
       if (tip) h += `<p><b>Recomendación:</b> ${esc(tip)}</p>`;
     } else if (mine && (row.cls === 'blunder' || row.cls === 'mistake')) {
@@ -202,7 +205,7 @@ export function createReview(root, opts) {
       h = '<div class="rv-empty">Analiza la partida para ver tus errores ordenados por gravedad.</div>';
     } else {
       const items = analysis.rows.map((r, j) => ({ r, j })).filter(({ r, j }) => isUser(j) && r.loss !== null && r.cls !== 'good')
-        .sort((a, b) => SEV[a.r.cls] - SEV[b.r.cls] || b.r.loss - a.r.loss);
+        .sort((a, b) => SEV[a.r.cls] - SEV[b.r.cls] || wlOf(b.r) - wlOf(a.r));
       h = items.length ? items.map(({ r, j }) => `<button class="sv" data-ply="${j + 1}"><span>${moveNum(j)} ${esc(r.san)}</span><span><span class="tag ${r.cls}">${esc(r.label)}</span> −${r.loss.toFixed(2)}</span></button>`).join('')
         : '<div class="rv-empty">No hay errores ni imprecisiones en tus jugadas. ¡Buen trabajo!</div>';
     }

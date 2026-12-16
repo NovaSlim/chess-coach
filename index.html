@@ -10,7 +10,8 @@
 main{max-width:1050px;margin:auto;padding:22px 16px 60px}.top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:18px}
 h1{font-size:clamp(26px,5vw,38px);margin:0;letter-spacing:-1px}.sub{color:var(--muted);margin-top:4px}.pill{border:1px solid #42517a;background:#202c4b;color:#cbd5ff;border-radius:999px;padding:5px 10px;font-size:12px}
 .panel{background:linear-gradient(180deg,#17223a,#121a2d);border:1px solid var(--line);border-radius:18px;padding:18px;margin:14px 0;box-shadow:0 10px 28px #0002}
-.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.grow{flex:1}input,button,select{font:inherit;border-radius:11px;border:1px solid var(--line);padding:11px 13px}
+.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.grow{flex:1}select{background:#0d1527;color:var(--text)}
+input,button,select{font:inherit;border-radius:11px;border:1px solid var(--line);padding:11px 13px}
 input{background:#0d1527;color:var(--text);min-width:180px;flex:1}button{background:var(--accent);color:#10162b;font-weight:750;border:0;cursor:pointer}button.secondary{background:#273653;color:var(--text);border:1px solid #3b4b6b}button:disabled{opacity:.5;cursor:not-allowed}
 small,.muted{color:var(--muted)}.status{margin-top:12px;color:var(--muted);min-height:24px}.progress{height:7px;background:#26334e;border-radius:9px;overflow:hidden;margin-top:10px}.bar{height:100%;width:0;background:linear-gradient(90deg,#8395ff,#65d8b0);transition:width .2s}
 .cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:10px}.metric{background:#0d1629;border:1px solid var(--line);border-radius:13px;padding:13px}.metric b{display:block;font-size:24px}.metric span{color:var(--muted);font-size:12px}
@@ -35,7 +36,7 @@ footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
   <h2 style="margin:0 0 12px">Resumen de tus cinco partidas</h2>
   <div class="cards" id="metrics"></div>
   <div class="note" id="coachNote"></div>
-  <div class="row"><button id="analyzeAll">Analizar las 5 partidas con Stockfish</button><button class="secondary" id="cancel" hidden>Cancelar análisis</button><span class="muted" id="engineState">El motor se descarga al iniciar el análisis (aprox. 1.8 MB).</span></div>
+  <div class="row"><label class="muted" for="depth">Precisión:</label><select id="depth" aria-label="Precisión del análisis"><option value="9">Rápida (profundidad 9)</option><option value="12">Precisa (profundidad 12)</option></select><button id="analyzeAll">Analizar las 5 partidas con Stockfish</button><button class="secondary" id="cancel" hidden>Cancelar análisis</button><span class="muted" id="engineState">El motor se descarga al iniciar el análisis (aprox. 1.8 MB).</span></div>
   <div class="status" id="analysisStatus"></div><div class="progress"><div class="bar" id="analysisBar"></div></div>
  </section>
  <section id="diagnosis" class="panel" hidden></section>
@@ -43,15 +44,15 @@ footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
  <footer>Herramienta independiente, no afiliada a Chess.com. Los datos se consultan desde la API pública de Chess.com. El análisis se ejecuta en tu navegador con Stockfish.js; la primera descarga requiere internet. La API puede tardar hasta 12 horas en reflejar partidas recientes. No se envían contraseñas ni se necesita iniciar sesión.</footer>
 </main>
 <script type="module">
-let Chess,createReview;
-try{({Chess}=await import('./chess.js'));({createReview}=await import('./board.js'))}catch(e){
- document.getElementById('status').textContent='No se pudieron cargar los módulos de la app (chess.js / board.js). Recarga la página; si persiste, revisa tu conexión.';
+let Chess,createReview,E;
+try{({Chess}=await import('./chess.js'));E=await import('./evaluation.js');({createReview}=await import('./board.js'))}catch(e){
+ document.getElementById('status').textContent='No se pudieron cargar los módulos de la app (chess.js / evaluation.js / board.js). Recarga la página; si persiste, revisa tu conexión.';
  document.querySelectorAll('button').forEach(b=>b.disabled=true);
  throw e;
 }
 const $=id=>document.getElementById(id);
 let games=[], engineWorker=null, engineReady=null, analysisRunning=false, cancelRequested=false, currentUser='NovaSlimz', analyses=[], fetchWarnings=[], wakeLock=null;
-let reviews=[];
+let reviews=[], analysisDepth=9;
 const evalCache=new Map(), perf={evals:0,hits:0,ms:0};
 class CancelError extends Error{}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -152,34 +153,40 @@ async function evalPos(fen,depth){
  if(!cancelRequested&&out.score!==null)evalCache.set(key,out);
  return out;
 }
-function classification(loss){if(loss>=2.5)return['Blunder','blunder'];if(loss>=1.2)return['Error','mistake'];if(loss>=0.55)return['Imprecisión','inaccuracy'];return['Sin error grave','good']}
 
 // ---------- Detección de patrones (solo con evidencia de la posición y de Stockfish) ----------
 const PV={p:1,n:3,b:3,r:5,q:9,k:100}, PNAME={p:'peón',n:'caballo',b:'alfil',r:'torre',q:'dama',k:'rey'};
-const EVAL_CAP=10;const capEval=v=>Math.max(-EVAL_CAP,Math.min(EVAL_CAP,v));const isMate=v=>v!==null&&Math.abs(v)>=50;
+const {capEval,isMate}=E;
 const HOME={w:{b1:'n',g1:'n',c1:'b',f1:'b'},b:{b8:'n',g8:'n',c8:'b',f8:'b'}};
 const PATTERNS={
- amenaza:{name:'Amenazas del rival no detectadas',explain:'Antes de tu jugada el rival ya atacaba una pieza que se podía perder (o ya tenía preparado el mate), y la jugada elegida no lo impidió. Stockfish confirma que el rival ejecuta esa amenaza a continuación.',tip:'Antes de mover, mira la última jugada del rival y pregúntate: ¿qué ataca ahora?, ¿qué jaques o capturas tiene?'},
- sinDefensa:{name:'Piezas que quedan sin defender',explain:'Después de tu jugada quedó una pieza atacada y sin ningún defensor, y la mejor respuesta del rival según Stockfish es capturarla.',tip:'Antes de confirmar la jugada, comprueba que cada pieza atacada tenga al menos un defensor.'},
- capturable:{name:'Piezas capturables por otra de menor valor',explain:'Una pieza tuya quedó atacada por una pieza rival de menor valor (por ejemplo, un peón contra un caballo). Aunque estuviera defendida, el cambio pierde material y Stockfish lo aprovecha.',tip:'Cuenta valores: una pieza atacada por otra más barata está en peligro aunque tenga defensores.'},
- tactica:{name:'Tácticas desaprovechadas',explain:'En la posición existía una jugada que ganaba material sin compensación o daba mate, y se jugó otra con una pérdida clara de evaluación.',tip:'En cada turno revisa primero jaques, capturas y amenazas propias antes de elegir una jugada tranquila.'},
- apertura:{name:'Errores de desarrollo en la apertura',explain:'En las 12 primeras jugadas, con dos o más piezas menores aún en su casilla inicial, se jugó otra pieza o un peón y la evaluación bajó.',tip:'En la apertura saca caballos y alfiles, controla el centro y enroca antes de mover varias veces la misma pieza o la dama.'},
- final:{name:'Errores en finales',explain:'Con poco material en el tablero (cada bando con 13 puntos o menos en piezas, sin contar peones ni rey: pieza menor = 3, torre = 5, dama = 9), una jugada perdió al menos 1.2 peones de evaluación.',tip:'En los finales activa el rey, empuja los peones pasados y calcula las jugadas forzadas con calma.'}
+ amenaza:{evidence:'alta',name:'Amenazas del rival no detectadas',explain:'Antes de tu jugada el rival ya atacaba una pieza que se podía perder (o ya tenía preparado el mate), y la jugada elegida no lo impidió. Stockfish confirma que esa misma jugada del rival ya era su mejor opción antes de tu movimiento y que la ejecuta después.',tip:'Antes de mover, mira la última jugada del rival y pregúntate: ¿qué ataca ahora?, ¿qué jaques o capturas tiene?'},
+ sinDefensa:{evidence:'alta',name:'Piezas que quedan sin defender',explain:'Después de tu jugada quedó una pieza atacada y sin ningún defensor, y la mejor respuesta del rival según Stockfish es capturarla.',tip:'Antes de confirmar la jugada, comprueba que cada pieza atacada tenga al menos un defensor.'},
+ capturable:{evidence:'alta',name:'Piezas capturables por otra de menor valor',explain:'Una pieza tuya quedó atacada por una pieza rival de menor valor (por ejemplo, un peón contra un caballo). Aunque estuviera defendida, el cambio pierde material y Stockfish lo aprovecha.',tip:'Cuenta valores: una pieza atacada por otra más barata está en peligro aunque tenga defensores.'},
+ tactica:{evidence:'alta',name:'Tácticas desaprovechadas',explain:'En la posición existía una jugada que ganaba material sin compensación o daba mate, y se jugó otra con una pérdida clara de evaluación.',tip:'En cada turno revisa primero jaques, capturas y amenazas propias antes de elegir una jugada tranquila.'},
+ apertura:{evidence:'media',name:'Errores de desarrollo en la apertura',explain:'En las 12 primeras jugadas, con dos o más piezas menores aún en su casilla inicial, se jugó otra pieza o un peón y la evaluación bajó.',tip:'En la apertura saca caballos y alfiles, controla el centro y enroca antes de mover varias veces la misma pieza o la dama.'},
+ final:{evidence:'media',name:'Errores en finales',explain:'Con poco material en el tablero (cada bando con 13 puntos o menos en piezas, sin contar peones ni rey: pieza menor = 3, torre = 5, dama = 9), una jugada perdió al menos 1.2 peones de evaluación.',tip:'En los finales activa el rey, empuja los peones pasados y calcula las jugadas forzadas con calma.'}
 };
 function enPrise(ch,sq){const p=ch.get(sq);if(!p||p.type==='k')return null;const opp=p.color==='w'?'b':'w';const att=ch.attackers(sq,opp);if(!att.length)return null;
  if(!ch.attackers(sq,p.color).length)return'undefended';return Math.min(...att.map(s=>PV[ch.get(s).type]))<PV[p.type]?'cheaper':null}
 function uciMove(fen,uci){if(!uci)return null;try{return new Chess(fen).move({from:uci.slice(0,2),to:uci.slice(2,4),promotion:uci[4]||'q'})}catch(e){return null}}
 function material(ch,c){let s=0;for(const row of ch.board())for(const p of row)if(p&&p.color===c&&p.type!=='p'&&p.type!=='k')s+=PV[p.type];return s}
+// Evalúa la posición anterior con el turno invertido (jugada nula) para saber si la amenaza del rival ya existía.
+async function threatProbe(mv,cur){
+ if(!cur.best)return null;
+ try{if(new Chess(mv.before).inCheck())return null}catch(e){return null}
+ return evalPos(flipTurn(mv.before),analysisDepth);
+}
 function flipTurn(fen){const f=fen.split(' ');f[1]=f[1]==='w'?'b':'w';f[3]='-';return f.join(' ')}
-function detectPatterns(mv,ev0,ev1,loss){
+function detectPatterns(mv,ev0,ev1,loss,wl,nullEv){
  const u=mv.color,sg=u==='w'?1:-1,eB=ev0.score*sg,eA=ev1.score*sg,out=[];
  const chB=new Chess(mv.before),chA=new Chess(mv.after),opp=uciMove(mv.after,ev1.best),best=uciMove(mv.before,ev0.best);
  const played=mv.from+mv.to+(mv.promotion||'');let tactical=null;
- if(loss>=1.2){
-  const threatBefore=uci=>{if(chB.inCheck())return false;try{const c=new Chess(flipTurn(mv.before));c.move({from:uci.slice(0,2),to:uci.slice(2,4),promotion:uci[4]||'q'});return true}catch(e){return false}};
-  if(opp&&isMate(eA)&&eA<0&&!(isMate(eB)&&eB<0)&&threatBefore(ev1.best))tactical={key:'amenaza',text:`el rival ya amenazaba mate y Stockfish lo inicia con ${opp.san}`};
+ if(wl>=E.T.inaccuracy){
+  // Amenaza previa confirmada: con el turno invertido (jugada nula), la mejor opción del rival ya era la misma.
+  const threatConfirmed=()=>!!(nullEv&&nullEv.best&&nullEv.best===ev1.best);
+  if(opp&&isMate(eA)&&eA<0&&!(isMate(eB)&&eB<0)&&threatConfirmed())tactical={key:'amenaza',text:`el rival ya amenazaba mate y Stockfish lo inicia con ${opp.san}`};
   else if(opp&&opp.captured){const st=enPrise(chA,opp.to),pc=PNAME[opp.captured];
-   const pb=chB.get(opp.to),sameBefore=pb&&pb.color===u&&pb.type===opp.captured&&mv.from!==opp.to&&enPrise(chB,opp.to)&&threatBefore(ev1.best);
+   const pb=chB.get(opp.to),sameBefore=pb&&pb.color===u&&pb.type===opp.captured&&mv.from!==opp.to&&enPrise(chB,opp.to)&&threatConfirmed();
    if(st&&sameBefore)tactical={key:'amenaza',text:`tu ${pc} en ${opp.to} ya estaba atacado y el rival lo captura con ${opp.san}`};
    else if(st==='undefended')tactical={key:'sinDefensa',text:`tu ${pc} en ${opp.to} queda sin defensa; Stockfish responde ${opp.san}`};
    else if(st==='cheaper')tactical={key:'capturable',text:`tu ${pc} en ${opp.to} queda atacado por una pieza de menor valor; Stockfish responde ${opp.san}`};
@@ -191,11 +198,11 @@ function detectPatterns(mv,ev0,ev1,loss){
   if(tactical)out.push(tactical);
  }
  const moveNo=Number(mv.before.split(' ')[5])||1;
- if(!tactical&&loss>=0.55&&moveNo<=12&&!mv.san.startsWith('O-O')&&!(HOME[u][mv.from]===mv.piece)){
+ if(!tactical&&wl>=E.T.inaccuracy&&moveNo<=12&&!mv.san.startsWith('O-O')&&!(HOME[u][mv.from]===mv.piece)){
   const und=Object.entries(HOME[u]).filter(([sq,t])=>{const p=chB.get(sq);return p&&p.color===u&&p.type===t});
   if(und.length>=2)out.push({key:'apertura',text:`quedaban ${und.length} piezas menores sin desarrollar (${und.map(x=>x[0]).join(', ')})${best?'; Stockfish prefería '+best.san:''}`});
  }
- if(loss>=1.2&&material(chB,'w')<=13&&material(chB,'b')<=13)out.push({key:'final',text:`final con poco material${best?'; Stockfish prefería '+best.san:''}`});
+ if(wl>=E.T.inaccuracy&&material(chB,'w')<=13&&material(chB,'b')<=13)out.push({key:'final',text:`final con poco material${best?'; Stockfish prefería '+best.san:''}`});
  return out;
 }
 
@@ -210,16 +217,16 @@ async function analyzeGame(g,index,onProgress){
  if(!hist.length){res.status='failed';res.error='El PGN no contiene jugadas.';return res}
  res.plies=hist.length;
  try{
-  let prev=await evalPos(hist[0].before,9);res.positionsEvaluated++;
+  let prev=await evalPos(hist[0].before,analysisDepth);res.positionsEvaluated++;
   for(let j=0;j<hist.length;j++){
    if(cancelRequested)throw new CancelError();
-   const mv=hist[j],cur=await evalPos(mv.after,9);res.positionsEvaluated++;
+   const mv=hist[j],cur=await evalPos(mv.after,analysisDepth);res.positionsEvaluated++;
    const side=mv.color==='w'?'Blancas':'Negras',n=Number(mv.before.split(' ')[5])||Math.floor(j/2)+1;
    const row={ply:j,n,side,san:mv.san,loss:null,label:'Sin evaluación',cls:'inaccuracy',fen:mv.before,fenAfter:mv.after,uci:mv.from+mv.to+(mv.promotion||''),evBefore:prev.score,evAfter:cur.score,best:prev.best,reply:cur.best,patterns:[]};
    if(prev.score!==null&&cur.score!==null){
-    const a=capEval(prev.score),b=capEval(cur.score),loss=Math.max(0,mv.color==='w'?a-b:b-a);
-    [row.label,row.cls]=classification(loss);row.loss=loss;
-    if(side===res.color)row.patterns=detectPatterns(mv,prev,cur,loss);
+    const a=capEval(prev.score),b=capEval(cur.score),loss=Math.max(0,mv.color==='w'?a-b:b-a),wl=E.winLoss(prev.score,cur.score,mv.color);
+    [row.label,row.cls]=E.classify(wl);row.loss=loss;row.wl=wl;
+    if(side===res.color&&wl>=E.T.inaccuracy)row.patterns=detectPatterns(mv,prev,cur,loss,wl,await threatProbe(mv,cur));
    }
    res.rows.push(row);prev=cur;onProgress(j+1,hist.length);
   }
@@ -254,7 +261,7 @@ function resetAnalysis(){analyses=[];reviews.forEach((r,i)=>{if(r){r.update(null
 function renderGameAnalysis(i){
  const note=$('note'+i),r=analyses[i];if(!note||!r)return;
  if(r.status!=='ok'){note.innerHTML=`<div class="note">No se analizó esta partida: ${esc(r.error)}</div>`;reviews[i]?.update(null);return}
- note.innerHTML=`<div class="note">Tus jugadas (${r.color}): ${r.counts.blunder} blunders · ${r.counts.mistake} errores · ${r.counts.inaccuracy} imprecisiones · pérdida media ${fmtLoss(r.avgLoss)} peones por jugada. Clasificación orientativa según pérdida de evaluación entre posiciones consecutivas; no equivale a la precisión oficial de Chess.com.</div>`;
+ note.innerHTML=`<div class="note">Tus jugadas (${r.color}): ${r.counts.blunder} blunders · ${r.counts.mistake} errores · ${r.counts.inaccuracy} imprecisiones · pérdida media ${fmtLoss(r.avgLoss)} peones por jugada. Clasificación según cuánta probabilidad de ganar pierde cada jugada (imprecisión ≥10 puntos, error ≥20, blunder ≥30, criterio similar al de Lichess); no equivale a la precisión oficial de Chess.com.</div>`;
  reviews[i]?.update(r);
 }
 function colorBlock(name,a){return `<div class="metric"><b style="font-size:18px">${name}</b><span>${a.games} partidas · ${a.wins}–${a.losses}–${a.draws} (V–D–T)<br>${a.blunders} blunders · ${a.mistakes} errores · ${a.inaccuracies} imprecisiones<br>Pérdida media: ${fmtLoss(a.avgLoss)} peones/jugada</span></div>`}
@@ -264,18 +271,18 @@ function renderDiagnosis(rep){
  <div class="cards"><div class="metric"><b>${rep.requested}</b><span>Partidas solicitadas</span></div><div class="metric"><b>${rep.analyzed}</b><span>Analizadas correctamente</span></div><div class="metric"><b>${rep.failed.length}</b><span>Partidas que fallaron</span></div><div class="metric"><b>${t.wins}–${t.losses}–${t.draws}</b><span>Victorias–derrotas–tablas (analizadas)</span></div><div class="metric"><b>${t.blunders}</b><span>Blunders</span></div><div class="metric"><b>${t.mistakes}</b><span>Errores</span></div><div class="metric"><b>${t.inaccuracies}</b><span>Imprecisiones</span></div><div class="metric"><b>${fmtLoss(t.avgLoss)}</b><span>Pérdida media (peones por jugada tuya)</span></div></div>
  ${rep.failed.length?`<div class="note">${rep.failed.map(f=>`Partida ${f.index+1}: ${esc(f.error)}`).join('<br>')}<br>Estas partidas no se incluyen en ninguna estadística.</div>`:''}
  <h3>Por color</h3><div class="cards">${colorBlock('♙ Blancas',rep.byColor.Blancas)}${colorBlock('♟ Negras',rep.byColor.Negras)}</div>
- <h3>Patrones detectados</h3>${rep.patterns.length?'<div class="moves">'+rep.patterns.map(p=>`<div class="move"><strong>${esc(p.name)}</strong><span class="tag ${p.games.length>=2?'blunder':'inaccuracy'}">${p.type}</span><div class="muted">${p.occurrences} ocasiones · partidas ${p.games.map(g=>g+1).join(', ')}</div></div>`).join('')+'</div>':'<p class="muted">No hay evidencia suficiente para asignar ningún patrón.</p>'}
+ <h3>Patrones detectados</h3>${rep.patterns.length?'<div class="moves">'+rep.patterns.map(p=>`<div class="move"><strong>${esc(p.name)}</strong><span class="tag ${p.games.length>=2?'blunder':'inaccuracy'}">${p.type}</span><span class="tag ${p.evidence==='alta'?'good':'inaccuracy'}">${p.evidence==='alta'?'evidencia sólida':'heurística: probable'}</span><div class="muted">${p.occurrences} ocasiones · partidas ${p.games.map(g=>g+1).join(', ')}</div></div>`).join('')+'</div>':'<p class="muted">No hay evidencia suficiente para asignar ningún patrón.</p>'}
  <p class="muted">${rep.unclassifiedErrors} errores o blunders no encajan en un patrón táctico con evidencia suficiente y solo cuentan en los totales.</p>
  <h3>Informe del entrenador</h3>${rep.top.length?rep.top.map((p,k)=>`<div class="note"><b>${k+1}. ${esc(p.name)}</b> — ${p.type.toLowerCase()}: ${p.occurrences} ${p.occurrences===1?'ocasión':'ocasiones'} en ${p.games.length===1?'la partida':'las partidas'} ${p.games.map(g=>g+1).join(', ')}.<br><small>Ejemplos: ${p.examples.map(ex).join(' · ')}</small><br>${esc(p.explain)}<br><b>Recomendación:</b> ${esc(p.tip)}</div>`).join(''):'<p class="muted">Sin problemas identificados con evidencia suficiente en las partidas analizadas.</p>'}`;
  $('diagnosis').hidden=false;
 }
-function setBusy(b){['load','demo','username','analyzeAll'].forEach(id=>$(id).disabled=b);$('cancel').hidden=!b;$('cancel').disabled=false}
+function setBusy(b){['load','demo','username','analyzeAll','depth'].forEach(id=>$(id).disabled=b);$('cancel').hidden=!b;$('cancel').disabled=false}
 async function acquireWake(){try{if('wakeLock'in navigator)wakeLock=await navigator.wakeLock.request('screen')}catch(e){wakeLock=null}}
 function releaseWake(){try{wakeLock?.release()}catch(e){}wakeLock=null}
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&analysisRunning&&(!wakeLock||wakeLock.released))acquireWake()});
-const perfText=()=>`${perf.evals} posiciones evaluadas por el motor, ${perf.hits} reutilizadas de la caché, ${(perf.ms/1000).toFixed(1)} s de motor.`;
+const perfText=()=>`Profundidad ${analysisDepth}: ${perf.evals} posiciones evaluadas por el motor, ${perf.hits} reutilizadas de la caché, ${(perf.ms/1000).toFixed(1)} s de motor.`;
 async function analyze(){
- if(analysisRunning||!games.length)return;analysisRunning=true;cancelRequested=false;setBusy(true);resetAnalysis();perf.evals=0;perf.hits=0;perf.ms=0;
+ if(analysisRunning||!games.length)return;analysisRunning=true;cancelRequested=false;analysisDepth=Number($('depth').value)||9;setBusy(true);resetAnalysis();perf.evals=0;perf.hits=0;perf.ms=0;
  const st=t=>$('analysisStatus').textContent=t,N=games.length;
  await acquireWake();
  try{
