@@ -43,14 +43,15 @@ footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
  <footer>Herramienta independiente, no afiliada a Chess.com. Los datos se consultan desde la API pública de Chess.com. El análisis se ejecuta en tu navegador con Stockfish.js; la primera descarga requiere internet. La API puede tardar hasta 12 horas en reflejar partidas recientes. No se envían contraseñas ni se necesita iniciar sesión.</footer>
 </main>
 <script type="module">
-let Chess;
-try{({Chess}=await import('./chess.js'))}catch(e){
- document.getElementById('status').textContent='No se pudo cargar el módulo de ajedrez (chess.js). Recarga la página; si persiste, revisa tu conexión.';
+let Chess,createReview;
+try{({Chess}=await import('./chess.js'));({createReview}=await import('./board.js'))}catch(e){
+ document.getElementById('status').textContent='No se pudieron cargar los módulos de la app (chess.js / board.js). Recarga la página; si persiste, revisa tu conexión.';
  document.querySelectorAll('button').forEach(b=>b.disabled=true);
  throw e;
 }
 const $=id=>document.getElementById(id);
 let games=[], engineWorker=null, engineReady=null, analysisRunning=false, cancelRequested=false, currentUser='NovaSlimz', analyses=[], fetchWarnings=[], wakeLock=null;
+let reviews=[];
 const evalCache=new Map(), perf={evals:0,hits:0,ms:0};
 class CancelError extends Error{}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -84,8 +85,10 @@ function renderGames(username){
  }).join('')+'</div>';
  document.querySelectorAll('[data-open]').forEach(el=>{el.addEventListener('click',()=>toggleGame(Number(el.dataset.open)));el.addEventListener('keydown',ev=>{if(ev.key==='Enter'||ev.key===' '){ev.preventDefault();toggleGame(Number(el.dataset.open))}})});
 }
-function toggleGame(i){const body=$('body'+i),head=document.querySelector(`[data-open="${i}"]`);if(!body.hidden){body.hidden=true;head?.setAttribute('aria-expanded','false');return}body.hidden=false;head?.setAttribute('aria-expanded','true');if(body.dataset.ready)return;
- try{const ch=new Chess();ch.loadPgn(games[i].pgn);const hist=ch.history();body.innerHTML=`<p class="muted">${hist.length} medias jugadas · ${esc(games[i].url||'')}</p><details><summary>Ver notación PGN</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd5e8">${esc(games[i].pgn)}</pre></details><div id="moves${i}" class="moves"><div class="move">Pulsa «Analizar las 5 partidas» para obtener evaluación de Stockfish.</div></div>`;body.dataset.ready='1';if(analyses[i])renderGameAnalysis(i);}catch(e){body.innerHTML='<p class="muted">No pudimos interpretar el PGN de esta partida: '+esc(e.message)+'</p>'}}
+function toggleGame(i){const body=$('body'+i),head=document.querySelector(`[data-open="${i}"]`);if(!body.hidden){body.hidden=true;head?.setAttribute('aria-expanded','false');reviews[i]?.pause();return}body.hidden=false;head?.setAttribute('aria-expanded','true');if(body.dataset.ready)return;
+ try{const ch=new Chess();ch.loadPgn(games[i].pgn);const hist=ch.history();body.innerHTML=`<p class="muted">${hist.length} medias jugadas · ${esc(games[i].url||'')}</p><details><summary>Ver notación PGN</summary><pre style="white-space:pre-wrap;overflow-wrap:anywhere;color:#cbd5e8">${esc(games[i].pgn)}</pre></details><div id="note${i}"></div><div id="review${i}"></div>`;
+  const g=games[i];reviews[i]=createReview($('review'+i),{pgn:g.pgn,userColor:getPlayerColor(g,currentUser)==='Blancas'?'w':'b',names:{w:g.white?.username,b:g.black?.username},patterns:PATTERNS});
+  body.dataset.ready='1';if(analyses[i])renderGameAnalysis(i);}catch(e){body.innerHTML='<p class="muted">No pudimos interpretar el PGN de esta partida: '+esc(e.message)+'</p>'}}
 function renderSummary(username){
  $('summary').hidden=false;
  const wins=games.filter(g=>resultLabel(g,username)==='Victoria').length,losses=games.filter(g=>resultLabel(g,username)==='Derrota').length,draws=games.length-wins-losses;
@@ -96,6 +99,7 @@ function renderSummary(username){
 }
 async function load(){
  if(analysisRunning)return;
+ reviews.forEach(r=>r?.destroy());reviews=[];
  const username=$('username').value.trim();if(!username){setStatus('Escribe tu usuario de Chess.com.');return}
  $('load').disabled=true;$('summary').hidden=true;$('games').innerHTML='';games=[];resetAnalysis();currentUser=username;
  try{setStatus('Recuperando partidas de Chess.com…',3);games=await fetchRecent(username);if(!games.length)throw Error('No encontramos partidas estándar terminadas en los archivos públicos.');renderSummary(username);renderGames(username);setStatus(`Listo: encontramos ${games.length} partidas.`+(fetchWarnings.length?' Aviso: '+fetchWarnings.join(' '):''),100);}
@@ -211,7 +215,7 @@ async function analyzeGame(g,index,onProgress){
    if(cancelRequested)throw new CancelError();
    const mv=hist[j],cur=await evalPos(mv.after,9);res.positionsEvaluated++;
    const side=mv.color==='w'?'Blancas':'Negras',n=Number(mv.before.split(' ')[5])||Math.floor(j/2)+1;
-   const row={ply:j,n,side,san:mv.san,loss:null,label:'Sin evaluación',cls:'inaccuracy',fen:mv.before,patterns:[]};
+   const row={ply:j,n,side,san:mv.san,loss:null,label:'Sin evaluación',cls:'inaccuracy',fen:mv.before,fenAfter:mv.after,uci:mv.from+mv.to+(mv.promotion||''),evBefore:prev.score,evAfter:cur.score,best:prev.best,reply:cur.best,patterns:[]};
    if(prev.score!==null&&cur.score!==null){
     const a=capEval(prev.score),b=capEval(cur.score),loss=Math.max(0,mv.color==='w'?a-b:b-a);
     [row.label,row.cls]=classification(loss);row.loss=loss;
@@ -246,11 +250,12 @@ function buildGlobalReport(results){
 
 // ---------- Interfaz ----------
 const fmtLoss=v=>v===null?'—':v.toFixed(2);
-function resetAnalysis(){analyses=[];$('diagnosis').hidden=true;$('diagnosis').innerHTML='';$('analysisStatus').textContent='';$('analysisBar').style.width='0'}
+function resetAnalysis(){analyses=[];reviews.forEach((r,i)=>{if(r){r.update(null);const n=$('note'+i);if(n)n.innerHTML=''}});$('diagnosis').hidden=true;$('diagnosis').innerHTML='';$('analysisStatus').textContent='';$('analysisBar').style.width='0'}
 function renderGameAnalysis(i){
- const target=$('moves'+i),r=analyses[i];if(!target||!r)return;
- if(r.status!=='ok'){target.innerHTML=`<div class="move">No se analizó esta partida: ${esc(r.error)}</div>`;return}
- target.innerHTML=`<div class="note">Tus jugadas (${r.color}): ${r.counts.blunder} blunders · ${r.counts.mistake} errores · ${r.counts.inaccuracy} imprecisiones · pérdida media ${fmtLoss(r.avgLoss)} peones por jugada. Clasificación orientativa según pérdida de evaluación entre posiciones consecutivas; no equivale a la precisión oficial de Chess.com.</div>`+r.mine.filter(x=>x.loss!==null).sort((a,b)=>b.loss-a.loss).slice(0,12).map(x=>`<div class="move"><strong>${x.n}${x.side==='Blancas'?'.':'…'} ${esc(x.san)}</strong><span class="tag ${x.cls}">${x.label}</span><div class="muted">Pérdida estimada: ${x.loss.toFixed(2)} peones</div><small>${x.patterns.length?x.patterns.map(p=>esc(PATTERNS[p.key].name)+': '+esc(p.text)).join('<br>'):'Revisa esta posición en el tablero para entender el motivo táctico o estratégico.'}</small></div>`).join('')||'<div class="move">No se detectaron pérdidas evaluables.</div>';
+ const note=$('note'+i),r=analyses[i];if(!note||!r)return;
+ if(r.status!=='ok'){note.innerHTML=`<div class="note">No se analizó esta partida: ${esc(r.error)}</div>`;reviews[i]?.update(null);return}
+ note.innerHTML=`<div class="note">Tus jugadas (${r.color}): ${r.counts.blunder} blunders · ${r.counts.mistake} errores · ${r.counts.inaccuracy} imprecisiones · pérdida media ${fmtLoss(r.avgLoss)} peones por jugada. Clasificación orientativa según pérdida de evaluación entre posiciones consecutivas; no equivale a la precisión oficial de Chess.com.</div>`;
+ reviews[i]?.update(r);
 }
 function colorBlock(name,a){return `<div class="metric"><b style="font-size:18px">${name}</b><span>${a.games} partidas · ${a.wins}–${a.losses}–${a.draws} (V–D–T)<br>${a.blunders} blunders · ${a.mistakes} errores · ${a.inaccuracies} imprecisiones<br>Pérdida media: ${fmtLoss(a.avgLoss)} peones/jugada</span></div>`}
 function renderDiagnosis(rep){
