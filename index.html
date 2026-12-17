@@ -26,8 +26,8 @@ footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
 </head>
 <body>
 <main>
- <div class="top"><div><h1>♟ Chess Coach</h1><div class="sub">Tu entrenador de partidas · NovaSlimz</div></div><span class="pill">VERSIÓN 3 · BETA</span></div>
- <nav class="tabs" aria-label="Secciones"><button class="secondary" id="tabAnalysis" aria-pressed="true">Análisis</button><button class="secondary" id="tabTrainer" aria-pressed="false">Entrenador</button></nav>
+ <div class="top"><div><h1>♟ Chess Coach</h1><div class="sub">Tu entrenador de partidas · NovaSlimz</div></div><span class="pill">VERSIÓN 4 · BETA</span></div>
+ <nav class="tabs" aria-label="Secciones"><button class="secondary" id="tabAnalysis" aria-pressed="true">Análisis</button><button class="secondary" id="tabTrainer" aria-pressed="false">Entrenador</button><button class="secondary" id="tabProgress" aria-pressed="false">Progreso</button></nav>
  <div id="viewAnalysis">
  <section class="panel">
   <h2 style="margin:0 0 6px">Importar partidas de Chess.com</h2>
@@ -46,7 +46,8 @@ footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
  <section id="games"></section>
  </div>
  <div id="viewTrainer" hidden></div>
- <footer>Herramienta independiente, no afiliada a Chess.com. Los datos se consultan desde la API pública de Chess.com. El análisis se ejecuta en tu navegador con Stockfish.js; la primera descarga requiere internet. La API puede tardar hasta 12 horas en reflejar partidas recientes. No se envían contraseñas ni se necesita iniciar sesión. Tus ejercicios y resultados de entrenamiento se guardan solo en este dispositivo (IndexedDB) y puedes borrarlos desde la pestaña Entrenador.</footer>
+ <div id="viewProgress" hidden></div>
+ <footer>Herramienta independiente, no afiliada a Chess.com. Los datos se consultan desde la API pública de Chess.com. El análisis se ejecuta en tu navegador con Stockfish.js; la primera descarga requiere internet. La API puede tardar hasta 12 horas en reflejar partidas recientes. No se envían contraseñas ni se necesita iniciar sesión. Tus ejercicios, resultados y el historial de partidas analizadas se guardan solo en este dispositivo (IndexedDB) y puedes borrarlos desde las pestañas Entrenador y Progreso.</footer>
 </main>
 <script type="module">
 let Chess,createReview,E;
@@ -55,12 +56,13 @@ try{({Chess}=await import('./chess.js'));E=await import('./evaluation.js');({cre
  document.querySelectorAll('button').forEach(b=>b.disabled=true);
  throw e;
 }
-// El entrenador se carga aparte: si falla, el análisis sigue funcionando y solo se oculta su pestaña.
-let createTrainer=null;
+// El entrenador y el progreso se cargan aparte: si alguno falla, el análisis sigue funcionando y solo se oculta su pestaña.
+let createTrainer=null, createProgress=null;
 try{({createTrainer}=await import('./trainer-ui.js'))}catch(e){console.error('Entrenador no disponible:',e)}
+try{({createProgress}=await import('./progress-ui.js'))}catch(e){console.error('Progreso no disponible:',e)}
 const $=id=>document.getElementById(id);
 let games=[], engineWorker=null, engineReady=null, analysisRunning=false, cancelRequested=false, currentUser='NovaSlimz', analyses=[], fetchWarnings=[], wakeLock=null;
-let reviews=[], analysisDepth=9, trainer=null;
+let reviews=[], analysisDepth=9, trainer=null, progress=null;
 const evalCache=new Map(), perf={evals:0,hits:0,ms:0};
 class CancelError extends Error{}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -307,6 +309,7 @@ async function analyze(){
   const rep=buildGlobalReport(analyses);renderDiagnosis(rep);window.__chessCoach={analyses,report:rep,perf:{...perf}};
   let tmsg='';
   try{if(trainer){const ing=await trainer.ingest(analyses,games,currentUser,analysisDepth);tmsg=` Entrenador: ${ing.added} ejercicio${ing.added===1?'':'s'} nuevo${ing.added===1?'':'s'}`+(ing.persistent?' guardado'+(ing.added===1?'':'s')+'.':' (este navegador no permite guardarlos).')}}catch(e){console.error('No se pudieron guardar los ejercicios',e)}
+  try{if(progress){const pg=await progress.ingest(analyses,games,currentUser,analysisDepth);tmsg+=` Historial: ${pg.added} partida${pg.added===1?'':'s'} nueva${pg.added===1?'':'s'} guardada${pg.added===1?'':'s'}`+(pg.saved>pg.added?` (${pg.saved-pg.added} ya estaba${pg.saved-pg.added===1?'':'n'} y se actualizó)`:'')+'.'}}catch(e){console.error('No se pudo guardar el historial',e)}
   st('Análisis completado. '+perfText()+tmsg);$('analysisBar').style.width='100%';
  }catch(e){
   if(e instanceof CancelError){const done=analyses.filter(Boolean).length;st(`Análisis cancelado: ${done} de ${N} partidas completadas. No se generó diagnóstico global.`)}
@@ -320,15 +323,23 @@ $('demo').addEventListener('click',()=>{
  if(analysisRunning)return;
  const pgn='[Event "Demo Caro-Kann"]\n[Site "Local"]\n[Date "2026.12.15"]\n[White "NovaSlimz"]\n[Black "DemoOpponent"]\n[Result "1-0"]\n\n1. e4 c6 2. d4 d5 3. Nc3 dxe4 4. Nxe4 Bf5 5. Ng3 Bg6 6. Nf3 Nd7 7. h4 h6 8. h5 Bh7 9. Bd3 Bxd3 10. Qxd3 Ngf6 11. Bf4 e6 12. O-O-O Be7 13. Ne4 Nxe4 14. Qxe4 Nf6 15. Qe2 Qa5 16. Kb1 O-O 17. Ne5 Rad8 18. g4 Nd5 19. Bc1 Nb4 20. a3 Qd5 21. c4 Qd6 22. axb4 Qxb4 23. g5 hxg5 24. h6 gxh6 25. Rxh6 1-0';
  resetAnalysis();currentUser='NovaSlimz';games=[{pgn,url:'',end_time:Math.floor(Date.now()/1000),time_class:'demo',white:{username:'NovaSlimz',rating:400,result:'win'},black:{username:'DemoOpponent',rating:400,result:'checkmated'}}];
- renderSummary('NovaSlimz');renderGames('NovaSlimz');setStatus('Demo cargada. No son tus partidas reales (no generan ejercicios del entrenador); pulsa una tarjeta para ver el PGN.'); 
+ renderSummary('NovaSlimz');renderGames('NovaSlimz');setStatus('Demo cargada. No son tus partidas reales (no generan ejercicios ni historial); pulsa una tarjeta para ver el PGN.'); 
 });
 
-// ---------- Pestañas y entrenador ----------
-function showTab(t){const tr=t==='trainer';$('viewAnalysis').hidden=tr;$('viewTrainer').hidden=!tr;$('tabAnalysis').setAttribute('aria-pressed',String(!tr));$('tabTrainer').setAttribute('aria-pressed',String(tr));if(tr){reviews.forEach(r=>r?.pause());trainer?.show()}else trainer?.leave()}
+// ---------- Pestañas, entrenador y progreso ----------
+function showTab(t){
+ const views={analysis:'viewAnalysis',trainer:'viewTrainer',progress:'viewProgress'};
+ for(const k in views){$(views[k]).hidden=k!==t;$('tab'+k[0].toUpperCase()+k.slice(1)).setAttribute('aria-pressed',String(k===t))}
+ if(t!=='analysis')reviews.forEach(r=>r?.pause());
+ if(t==='trainer')trainer?.show();else trainer?.leave();
+ if(t==='progress')progress?.show();
+}
 if(createTrainer)trainer=createTrainer($('viewTrainer'),{evaluate:(fen,depth)=>evalPos(fen,depth),patterns:PATTERNS,getUser:()=>$('username').value.trim(),isBusy:()=>analysisRunning});
 else $('tabTrainer').hidden=true;
-$('tabAnalysis').addEventListener('click',()=>showTab('analysis'));$('tabTrainer').addEventListener('click',()=>showTab('trainer'));
-$('username').addEventListener('change',()=>trainer?.setUser($('username').value.trim()));
+if(createProgress)progress=createProgress($('viewProgress'),{getUser:()=>$('username').value.trim(),patterns:PATTERNS});
+else $('tabProgress').hidden=true;
+$('tabAnalysis').addEventListener('click',()=>showTab('analysis'));$('tabTrainer').addEventListener('click',()=>showTab('trainer'));$('tabProgress').addEventListener('click',()=>showTab('progress'));
+$('username').addEventListener('change',()=>{const u=$('username').value.trim();trainer?.setUser(u);progress?.setUser(u)});
 </script>
 </body>
 </html>

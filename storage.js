@@ -1,8 +1,8 @@
 // storage.js — Persistencia local (IndexedDB) con respaldo en memoria (Chess Coach, Fase 3)
 // Guarda ejercicios y resultados. Si el navegador no permite IndexedDB (p. ej. modo privado), usa memoria y lo avisa.
 // Los datos viven solo en este dispositivo; no se envía nada a ningún servidor.
-const DB_NAME = 'chess-coach', DB_VERSION = 1;
-let dbp = null, mem = { exercises: new Map(), attempts: [] }, persistent = null;
+const DB_NAME = 'chess-coach', DB_VERSION = 2;
+let dbp = null, mem = { exercises: new Map(), attempts: [], games: new Map() }, persistent = null;
 
 function getDb() {
   if (dbp) return dbp;
@@ -14,6 +14,7 @@ function getDb() {
       const db = rq.result;
       if (!db.objectStoreNames.contains('exercises')) db.createObjectStore('exercises', { keyPath: 'id' }).createIndex('user', 'user');
       if (!db.objectStoreNames.contains('attempts')) db.createObjectStore('attempts', { keyPath: 'key', autoIncrement: true }).createIndex('user', 'user');
+      if (!db.objectStoreNames.contains('games')) db.createObjectStore('games', { keyPath: 'id' }).createIndex('user', 'user'); // v2: historial de partidas
     };
     rq.onsuccess = () => { persistent = true; rq.result.onversionchange = () => { rq.result.close(); dbp = null; }; resolve(rq.result); };
     rq.onerror = rq.onblocked = () => { persistent = false; resolve(null); };
@@ -55,12 +56,31 @@ export async function addAttempt(a) {
   if (!db) { mem.attempts.push({ ...a }); return; }
   const t = db.transaction('attempts', 'readwrite'); t.objectStore('attempts').add({ ...a }); await txDone(t);
 }
-// Borra los datos de entrenamiento de un usuario (ejercicios y resultados).
-export async function clearUser(user) {
+// Historial: un resumen por partida (id estable). Guardar de nuevo la misma partida la reemplaza, nunca la duplica.
+export async function loadGames(user) {
   const db = await getDb();
-  if (!db) { for (const [k, e] of mem.exercises) if (e.user === user) mem.exercises.delete(k); mem.attempts = mem.attempts.filter(a => a.user !== user); return; }
-  const t = db.transaction(['exercises', 'attempts'], 'readwrite');
-  for (const name of ['exercises', 'attempts']) {
+  if (!db) return [...mem.games.values()].filter(g => g.user === user);
+  return reqP(db.transaction('games').objectStore('games').index('user').getAll(user));
+}
+export async function saveGames(list) {
+  const db = await getDb();
+  if (!db) { for (const g of list) mem.games.set(g.id, g); return list.length; }
+  const t = db.transaction('games', 'readwrite'), st = t.objectStore('games');
+  for (const g of list) st.put(g);
+  await txDone(t);
+  return list.length;
+}
+// Borra datos de un usuario. Por defecto solo el entrenamiento (ejercicios y resultados); el historial se borra aparte con ['games'].
+export async function clearUser(user, stores = ['exercises', 'attempts']) {
+  const db = await getDb();
+  if (!db) {
+    if (stores.includes('exercises')) for (const [k, e] of mem.exercises) if (e.user === user) mem.exercises.delete(k);
+    if (stores.includes('attempts')) mem.attempts = mem.attempts.filter(a => a.user !== user);
+    if (stores.includes('games')) for (const [k, g] of mem.games) if (g.user === user) mem.games.delete(k);
+    return;
+  }
+  const t = db.transaction(stores, 'readwrite');
+  for (const name of stores) {
     const st = t.objectStore(name), cur = st.index('user').openKeyCursor(IDBKeyRange.only(user));
     cur.onsuccess = () => { const c = cur.result; if (c) { st.delete(c.primaryKey); c.continue(); } };
   }
