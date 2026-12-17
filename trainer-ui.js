@@ -191,7 +191,7 @@ export function createTrainer(root, deps) {
     h += `<p>En tu partida jugaste <b>${esc(ex.playedSan)}</b>: la evaluación pasó de <b>${fmtEval(ex.evBefore)}</b> a <b>${fmtEval(ex.evAfter)}</b> (positiva = ventaja de blancas) y perdiste <b>${ex.wl.toFixed(0)}</b> puntos de probabilidad de ganar. Desde tu punto de vista pasaste de <b>${stateLabel(uw(ex.evBefore))}</b> a <b>${stateLabel(uw(ex.evAfter))}</b>.</p>`;
     const d = patterns[ex.theme];
     if (d && ex.themeText) {
-      h += `<p><b>${esc(d.name)}</b> <span class="tag ${d.evidence === 'alta' ? 'good' : 'inaccuracy'}">${d.evidence === 'alta' ? 'evidencia sólida' : 'heurística: probable'}</span><br>${esc(ex.themeText)}.</p><p>${esc(d.explain)}</p><p><b>Cómo evitarlo:</b> ${esc(d.tip)}</p>`;
+      h += `<p><b>${esc(d.name)}</b> <span class="tag ${d.evidence === 'alta' ? 'good' : 'inaccuracy'}">${d.evidence === 'alta' ? 'evidencia sólida' : 'heurística: probable'}</span><br>${esc(ex.themeText)}.</p><p>${esc(d.explain)}</p><p><b>Cómo evitarlo:</b> ${esc(d.tip)}</p><p><button class="secondary" data-a="lesson" data-theme="${esc(ex.theme)}">📖 Estudiar este tema en la Biblioteca</button></p>`;
     } else h += '<p><i>Diagnóstico incierto:</i> Stockfish detecta la pérdida de evaluación, pero no hay evidencia suficiente para asignar un patrón concreto. Compara tu jugada con la mejor y busca qué cambia.</p>';
     if (ex.source && /^https:\/\//.test(ex.source.url || '')) h += `<p class="muted">Origen: ${ex.source.endTime ? fmtDate(ex.source.endTime * 1000) + ' · ' : ''}<a href="${esc(ex.source.url)}" target="_blank" rel="noopener">partida en Chess.com</a></p>`;
     return h;
@@ -222,6 +222,7 @@ export function createTrainer(root, deps) {
       case 'force': startSession({ force: true }); break;
       case 'redo': startSession({ ids: session.results.filter(x => x.result === 'fail').map(x => x.id) }); break;
       case 'home': home(); break;
+      case 'lesson': root.dispatchEvent(new CustomEvent('cc:lesson', { bubbles: true, detail: { theme: a.dataset.theme } })); break;
       case 'exit': if (!evaluating) home(); break;
       case 'flip': board?.toggleFlip(); break;
       case 'hint':

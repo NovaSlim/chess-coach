@@ -21,13 +21,13 @@ details summary{cursor:pointer;color:#cbd5ff;font-weight:650}.note{background:#1
 .gamehead:focus-visible,button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .tabs{display:flex;gap:8px;margin:0 0 14px}.tabs button{flex:1;min-height:48px}.tabs button[aria-pressed=true]{background:var(--accent);color:#10162b;border:0}
 footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
-@media(max-width:560px){main{padding:16px 11px 40px}.panel{padding:14px}.gamehead{display:block}}
+@media(max-width:560px){main{padding:16px 11px 40px}.panel{padding:14px}.gamehead{display:block}.tabs{gap:6px}.tabs button{font-size:13px;padding:8px 2px}}
 </style>
 </head>
 <body>
 <main>
- <div class="top"><div><h1>♟ Chess Coach</h1><div class="sub">Tu entrenador de partidas · NovaSlimz</div></div><span class="pill">VERSIÓN 4 · BETA</span></div>
- <nav class="tabs" aria-label="Secciones"><button class="secondary" id="tabAnalysis" aria-pressed="true">Análisis</button><button class="secondary" id="tabTrainer" aria-pressed="false">Entrenador</button><button class="secondary" id="tabProgress" aria-pressed="false">Progreso</button></nav>
+ <div class="top"><div><h1>♟ Chess Coach</h1><div class="sub">Tu entrenador de partidas · NovaSlimz</div></div><span class="pill">VERSIÓN 5 · BETA</span></div>
+ <nav class="tabs" aria-label="Secciones"><button class="secondary" id="tabAnalysis" aria-pressed="true">Análisis</button><button class="secondary" id="tabTrainer" aria-pressed="false">Entrenador</button><button class="secondary" id="tabProgress" aria-pressed="false">Progreso</button><button class="secondary" id="tabLibrary" aria-pressed="false">Biblioteca</button></nav>
  <div id="viewAnalysis">
  <section class="panel">
   <h2 style="margin:0 0 6px">Importar partidas de Chess.com</h2>
@@ -47,7 +47,8 @@ footer{color:var(--muted);font-size:12px;margin-top:24px}a{color:#b6c3ff}
  </div>
  <div id="viewTrainer" hidden></div>
  <div id="viewProgress" hidden></div>
- <footer>Herramienta independiente, no afiliada a Chess.com. Los datos se consultan desde la API pública de Chess.com. El análisis se ejecuta en tu navegador con Stockfish.js; la primera descarga requiere internet. La API puede tardar hasta 12 horas en reflejar partidas recientes. No se envían contraseñas ni se necesita iniciar sesión. Tus ejercicios, resultados y el historial de partidas analizadas se guardan solo en este dispositivo (IndexedDB) y puedes borrarlos desde las pestañas Entrenador y Progreso.</footer>
+ <div id="viewLibrary" hidden></div>
+ <footer>Herramienta independiente, no afiliada a Chess.com. Los datos se consultan desde la API pública de Chess.com. El análisis se ejecuta en tu navegador con Stockfish.js; la primera descarga requiere internet. La API puede tardar hasta 12 horas en reflejar partidas recientes. No se envían contraseñas ni se necesita iniciar sesión. Tus ejercicios, resultados, historial de partidas analizadas y lecciones leídas se guardan solo en este dispositivo (IndexedDB) y puedes borrarlos desde las pestañas Entrenador y Progreso.</footer>
 </main>
 <script type="module">
 let Chess,createReview,E;
@@ -56,13 +57,14 @@ try{({Chess}=await import('./chess.js'));E=await import('./evaluation.js');({cre
  document.querySelectorAll('button').forEach(b=>b.disabled=true);
  throw e;
 }
-// El entrenador y el progreso se cargan aparte: si alguno falla, el análisis sigue funcionando y solo se oculta su pestaña.
-let createTrainer=null, createProgress=null;
+// Entrenador, progreso y biblioteca se cargan aparte: si alguno falla, el análisis sigue funcionando y solo se oculta su pestaña.
+let createTrainer=null, createProgress=null, createLibrary=null;
 try{({createTrainer}=await import('./trainer-ui.js'))}catch(e){console.error('Entrenador no disponible:',e)}
 try{({createProgress}=await import('./progress-ui.js'))}catch(e){console.error('Progreso no disponible:',e)}
+try{({createLibrary}=await import('./library-ui.js'))}catch(e){console.error('Biblioteca no disponible:',e)}
 const $=id=>document.getElementById(id);
 let games=[], engineWorker=null, engineReady=null, analysisRunning=false, cancelRequested=false, currentUser='NovaSlimz', analyses=[], fetchWarnings=[], wakeLock=null;
-let reviews=[], analysisDepth=9, trainer=null, progress=null;
+let reviews=[], analysisDepth=9, trainer=null, progress=null, library=null;
 const evalCache=new Map(), perf={evals:0,hits:0,ms:0};
 class CancelError extends Error{}
 const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -283,7 +285,7 @@ function renderDiagnosis(rep){
  <h3>Por color</h3><div class="cards">${colorBlock('♙ Blancas',rep.byColor.Blancas)}${colorBlock('♟ Negras',rep.byColor.Negras)}</div>
  <h3>Patrones detectados</h3>${rep.patterns.length?'<div class="moves">'+rep.patterns.map(p=>`<div class="move"><strong>${esc(p.name)}</strong><span class="tag ${p.games.length>=2?'blunder':'inaccuracy'}">${p.type}</span><span class="tag ${p.evidence==='alta'?'good':'inaccuracy'}">${p.evidence==='alta'?'evidencia sólida':'heurística: probable'}</span><div class="muted">${p.occurrences} ocasiones · partidas ${p.games.map(g=>g+1).join(', ')}</div></div>`).join('')+'</div>':'<p class="muted">No hay evidencia suficiente para asignar ningún patrón.</p>'}
  <p class="muted">${rep.unclassifiedErrors} errores o blunders no encajan en un patrón táctico con evidencia suficiente y solo cuentan en los totales.</p>
- <h3>Informe del entrenador</h3>${rep.top.length?rep.top.map((p,k)=>`<div class="note"><b>${k+1}. ${esc(p.name)}</b> — ${p.type.toLowerCase()}: ${p.occurrences} ${p.occurrences===1?'ocasión':'ocasiones'} en ${p.games.length===1?'la partida':'las partidas'} ${p.games.map(g=>g+1).join(', ')}.<br><small>Ejemplos: ${p.examples.map(ex).join(' · ')}</small><br>${esc(p.explain)}<br><b>Recomendación:</b> ${esc(p.tip)}</div>`).join(''):'<p class="muted">Sin problemas identificados con evidencia suficiente en las partidas analizadas.</p>'}`;
+ <h3>Informe del entrenador</h3>${rep.top.length?rep.top.map((p,k)=>`<div class="note"><b>${k+1}. ${esc(p.name)}</b> — ${p.type.toLowerCase()}: ${p.occurrences} ${p.occurrences===1?'ocasión':'ocasiones'} en ${p.games.length===1?'la partida':'las partidas'} ${p.games.map(g=>g+1).join(', ')}.<br><small>Ejemplos: ${p.examples.map(ex).join(' · ')}</small><br>${esc(p.explain)}<br><b>Recomendación:</b> ${esc(p.tip)}${library?`<br><button class="secondary" data-lesson="${esc(p.key)}" style="margin-top:8px">📖 Estudiar la lección</button>`:''}</div>`).join(''):'<p class="muted">Sin problemas identificados con evidencia suficiente en las partidas analizadas.</p>'}`;
  $('diagnosis').hidden=false;
 }
 function setBusy(b){['load','demo','username','analyzeAll','depth'].forEach(id=>$(id).disabled=b);$('cancel').hidden=!b;$('cancel').disabled=false}
@@ -326,20 +328,29 @@ $('demo').addEventListener('click',()=>{
  renderSummary('NovaSlimz');renderGames('NovaSlimz');setStatus('Demo cargada. No son tus partidas reales (no generan ejercicios ni historial); pulsa una tarjeta para ver el PGN.'); 
 });
 
-// ---------- Pestañas, entrenador y progreso ----------
-function showTab(t){
- const views={analysis:'viewAnalysis',trainer:'viewTrainer',progress:'viewProgress'};
+// ---------- Pestañas, entrenador, progreso y biblioteca ----------
+function showTab(t,opts={}){
+ const views={analysis:'viewAnalysis',trainer:'viewTrainer',progress:'viewProgress',library:'viewLibrary'};
  for(const k in views){$(views[k]).hidden=k!==t;$('tab'+k[0].toUpperCase()+k.slice(1)).setAttribute('aria-pressed',String(k===t))}
  if(t!=='analysis')reviews.forEach(r=>r?.pause());
  if(t==='trainer')trainer?.show();else trainer?.leave();
  if(t==='progress')progress?.show();
+ if(t==='library'&&!opts.noShow)library?.show();
+ window.scrollTo?.({top:0});
 }
 if(createTrainer)trainer=createTrainer($('viewTrainer'),{evaluate:(fen,depth)=>evalPos(fen,depth),patterns:PATTERNS,getUser:()=>$('username').value.trim(),isBusy:()=>analysisRunning});
 else $('tabTrainer').hidden=true;
 if(createProgress)progress=createProgress($('viewProgress'),{getUser:()=>$('username').value.trim(),patterns:PATTERNS});
 else $('tabProgress').hidden=true;
-$('tabAnalysis').addEventListener('click',()=>showTab('analysis'));$('tabTrainer').addEventListener('click',()=>showTab('trainer'));$('tabProgress').addEventListener('click',()=>showTab('progress'));
-$('username').addEventListener('change',()=>{const u=$('username').value.trim();trainer?.setUser(u);progress?.setUser(u)});
+if(createLibrary)library=createLibrary($('viewLibrary'),{getUser:()=>$('username').value.trim(),patterns:PATTERNS});
+else $('tabLibrary').hidden=true;
+$('tabAnalysis').addEventListener('click',()=>showTab('analysis'));$('tabTrainer').addEventListener('click',()=>showTab('trainer'));$('tabProgress').addEventListener('click',()=>showTab('progress'));$('tabLibrary').addEventListener('click',()=>showTab('library'));
+$('username').addEventListener('change',()=>{const u=$('username').value.trim();trainer?.setUser(u);progress?.setUser(u);library?.setUser(u)});
+// Enlaces entre secciones: diagnóstico/entrenador -> lección; lección -> entrenador
+function openLesson(theme){if(!library)return;showTab('library',{noShow:true});library.open({theme})}
+document.addEventListener('click',e=>{const b=e.target.closest('[data-lesson]');if(b)openLesson(b.dataset.lesson)});
+document.addEventListener('cc:lesson',e=>openLesson(e.detail.theme));
+document.addEventListener('cc:train',()=>showTab('trainer'));
 </script>
 </body>
 </html>
